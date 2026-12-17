@@ -15,6 +15,28 @@ async function cacheCount(ip,kind,ctx){try{const c=caches.default,m=Math.floor(D
   const r=await c.match(key),n=(r?+(await r.text())||0:0)+1;const p=c.put(key,new Response(String(n),{headers:{'cache-control':'max-age=120'}}));await p;return n}catch(e){return 0}}
 async function over(ip,kind,ctx){const mem=limited(ip,kind);const n=await cacheCount(ip,kind,ctx);return mem||n>(kind==='img'?MAX_IMG:MAX_API)}
 function sameSite(req){const self=new URL(req.url).origin;for(const h of['origin','referer']){const v=req.headers.get(h);if(v){try{return new URL(v).origin===self}catch(e){return false}}}return false}
+function nonPublicIpv6(host){
+  const raw=host.slice(1,-1).toLowerCase();
+  if(raw.includes('.'))return true;
+  const halves=raw.split('::');if(halves.length>2)return true;
+  const left=halves[0]?halves[0].split(':'):[],right=halves.length===2&&halves[1]?halves[1].split(':'):[];
+  if([...left,...right].some(x=>! /^[0-9a-f]{1,4}$/.test(x)))return true;
+  const missing=8-left.length-right.length;if(halves.length===1?missing!==0:missing<1)return true;
+  const words=[...left.map(x=>parseInt(x,16)),...Array(missing).fill(0),...right.map(x=>parseInt(x,16))];
+  const [a,b]=words;
+  // Only global-unicast space is eligible; also exclude protocol and documentation allocations.
+  return a<0x2000||a>=0x4000||a===0x2001&&(b<=0x01ff||b===0x0db8)||a===0x2002||a===0x3fff&&b<=0x0fff;
+}
+function nonPublicIp(host){
+  if(host.startsWith('['))return nonPublicIpv6(host);
+  const parts=host.split('.');if(parts.length!==4||parts.some(x=>!/^\d+$/.test(x)))return false;
+  const a=parts.map(Number);if(a.some(x=>x>255))return false;
+  const [x,y,z]=a;
+  return x===0||x===10||x===127||x>=224||
+    (x===100&&y>=64&&y<=127)||(x===169&&y===254)||
+    (x===172&&y>=16&&y<=31)||(x===192&&(y===168||(y===0&&(z===2||z===0&&a[3]!==9&&a[3]!==10))||(y===88&&z===99)))||
+    (x===198&&(y===18||y===19||y===51&&z===100))||(x===203&&y===0&&z===113);
+}
 export async function onRequest(ctx){const {request}=ctx;
   if(request.method==='OPTIONS')return new Response(null,{status:204});
   if(!['GET','POST'].includes(request.method))return j(405,'只支持 GET / POST');
@@ -34,7 +56,7 @@ export async function onRequest(ctx){const {request}=ctx;
   if(!official&&!custom)return j(403,'该地址不是官方接口；自定义中转需在设置中选择「自定义」');
   const path=t.pathname.replace(/\/+$/,'');
   if(official?!API_PATH.test(path):!/\/(images\/(edits|generations)|models(\/[^/]+(:generateContent)?)?)$/.test(path))return j(403,'该路径不允许通过代理转发');
-  if(custom&&/^(localhost|127\.|10\.|192\.168\.|169\.254\.|\[)/.test(t.hostname))return j(403,'不能转发到内网地址');
+  if(custom&&(t.hostname==='localhost'||t.hostname.endsWith('.localhost')||nonPublicIp(t.hostname)))return j(403,'不能转发到内网地址');
   if(await over(ip,'api',ctx))return j(429,'请求过于频繁，请稍后再试');
   const h=new Headers();for(const name of FORWARD)if(request.headers.has(name))h.set(name,request.headers.get(name));
   try{const r=await fetch(t.toString(),{method:request.method,headers:h,...(request.method==='POST'?{body:request.body,duplex:'half'}:{}),redirect:'manual'});
